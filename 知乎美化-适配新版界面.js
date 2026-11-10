@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         知乎美化 · 2026 首页适配
-// @version      0.1.13
+// @version      0.1.14
 // @author       sven
 // @description  新版首页与搜索页宽屏、圆角卡片、隐藏搜索AI总结、4种暗色方案、评论配色、广告过滤、屏蔽首页文章、醒目标记盐选和付费回答、稳定的长回答预览及开关、回答列表下拉加载修复、左侧导航开关、隐藏看山狗、图片高度限制和滚动隐藏顶栏
 // @match        *://www.zhihu.com/*
@@ -1297,9 +1297,11 @@ html[data-zb-lean] .TopstoryItem .RichContent-inner {line-height: 1.8;}
 /* 回答间文字链广告、侧栏广告和信息流广告。 */
 .pc-article-answer-text-chain, .pc-article-answer-big-img, .Pc-card.Card, .TopstoryItem--advertCard,
 .Pc-Business-Card-PcTopFeedBanner, .Topstory-advertCard, .Pc-feedAd-container {display: none !important;}
-html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionPage {width: 100% !important; max-width: var(--zb-width); margin-inline: auto;}
-html[data-zb-question][data-zb-wide-layout][data-zb-lean] [data-zb-question-wrap] {width: 100% !important; min-width: 0 !important; max-width: none !important; box-sizing: border-box;}
-html[data-zb-question][data-zb-wide-layout][data-zb-lean] .Question-mainColumn {width: 100% !important; min-width: 0 !important; max-width: 1120px !important; margin-inline: auto !important;}
+/* 标题、排序栏和回答共用宽屏宽度，清除新版回答容器的响应式侧边留白。 */
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionPage {width: 100% !important; min-width: 0 !important; max-width: var(--zb-width) !important; margin-inline: auto !important; box-sizing: border-box;}
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] [data-zb-question-wrap] {width: 100% !important; min-width: 0 !important; max-width: none !important; margin-inline: 0 !important; padding-inline: 0 !important; box-sizing: border-box;}
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] .Question-mainColumn,
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] .Question-mainColumn .ListShortcut {width: 100% !important; min-width: 0 !important; max-width: none !important; margin-inline: 0 !important; box-sizing: border-box;}
 html[data-zb-question][data-zb-lean] .Question-mainColumn .Card {border-radius: 16px !important;}
 html[data-zb-question][data-zb-lean] .Question-mainColumn .AnswerItem {padding: 22px 24px; box-sizing: border-box;}
 html[data-zb-question][data-zb-lean] .Question-mainColumn .RichContent-inner {font-size: 17px; line-height: 1.85; overflow-wrap: anywhere;}
