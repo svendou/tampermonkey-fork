@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         知乎美化 · 2026 首页适配
-// @version      0.1.14
+// @version      0.1.19
 // @author       sven
 // @description  新版首页与搜索页宽屏、圆角卡片、隐藏搜索AI总结、4种暗色方案、评论配色、广告过滤、屏蔽首页文章、醒目标记盐选和付费回答、稳定的长回答预览及开关、回答列表下拉加载修复、左侧导航开关、隐藏看山狗、图片高度限制和滚动隐藏顶栏
 // @match        *://www.zhihu.com/*
@@ -747,21 +747,24 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
     function updateLeanLayout() {
         const root = document.documentElement;
         prepareSearchLayout();
-        const heading = document.querySelector('.QuestionPage h1');
+        const heading = document.querySelector('.QuestionPage .QuestionHeader-content:not(.isLogin) .QuestionHeader-title') ||
+            [...document.querySelectorAll('.QuestionPage .QuestionHeader-title, .QuestionPage h1')]
+                .find(el => !el.closest('.QuestionHeader-content.isLogin'));
         if (heading) {
-            const panel = heading.parentElement;
+            const panel = heading.closest('.QuestionHeader-main') || heading.parentElement;
             panel.setAttribute('data-zb-question-heading', '');
+            const questionContent = panel.closest('.QuestionHeader-content');
+            questionContent?.setAttribute('data-zb-question-content', '');
+            questionContent?.closest('.QuestionHeader')?.setAttribute('data-zb-question-header', '');
+            questionContent?.querySelector('.QuestionHeader-side')?.setAttribute('data-zb-question-stats', '');
             const tags = panel.querySelector('.TopicLink')?.closest('.Tag')?.parentElement;
             if (tags) tags.setAttribute('data-zb-question-tags', '');
-            const operations = [...panel.children].find(el => el.querySelector('.QuestionHeader-Comment'));
+            const operations = document.querySelector('.QuestionHeader-footer .QuestionHeader-footer-main');
             if (operations) {
                 operations.setAttribute('data-zb-question-operations', '');
-                const secondary = operations.querySelector('.QuestionHeader-Comment')?.parentElement;
+                const secondary = operations.querySelector('.QuestionHeaderActions');
                 if (secondary && secondary !== operations) {
                     secondary.setAttribute('data-zb-question-secondary', '');
-                    [...secondary.children].forEach(el => {
-                        if (el.tagName === 'SPAN' && !el.querySelector('button,a,input')) el.setAttribute('data-zb-question-stat', '');
-                    });
                 }
             }
         }
@@ -773,7 +776,8 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
             const host = getComputedStyle(header.parentElement).position === 'fixed' ? header.parentElement : header;
             host.setAttribute('data-zb-header-host', '');
         }
-        root.toggleAttribute('data-zb-lean', !!document.querySelector('header.LeanAppHeaderBar'));
+        // 新版知乎继续使用 AppHeader，不能只依赖旧版 LeanAppHeaderBar 判断布局。
+        root.toggleAttribute('data-zb-lean', !!document.querySelector('header.LeanAppHeaderBar, header.AppHeader'));
         root.toggleAttribute('data-zb-hide-left', !menu_value('menu_showLeftNav'));
         root.toggleAttribute('data-zb-hide-articles', isHome() && !!menu_value('menu_hideArticles'));
         document.querySelectorAll('aside').forEach(el => {
@@ -796,6 +800,19 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
         });
         if (!isWideLayout() || !root.hasAttribute('data-zb-lean')) return;
         const main = document.querySelector('main.App-main');
+        if (!main) return;
+        // 新版问题页可能没有左侧导航，主内容外层仍然会保留默认的 1020px 宽度。
+        // 先标记真实内容链，再按页面类型处理侧栏，避免全屏状态被旧容器截断。
+        main.parentElement?.setAttribute('data-zb-main-wrap', '');
+        const content = main.querySelector('.Topstory, .QuestionPage, [data-za-detail-view-path-module="TopicItem"], .Search-container');
+        for (let el = content?.parentElement; el && el !== main; el = el.parentElement) {
+            el.setAttribute('data-zb-main-wrap', '');
+        }
+        const questionColumn = main.querySelector('.Question-mainColumn');
+        for (let el = questionColumn?.parentElement; el && el !== main; el = el.parentElement) {
+            if (el.matches('.QuestionPage')) break;
+            el.setAttribute('data-zb-question-wrap', '');
+        }
         const row = main?.parentElement?.parentElement;
         const shell = row?.parentElement;
         // 只有确认这是带左侧导航的布局，才处理容器宽度。
@@ -808,17 +825,6 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
         [...row.children].forEach(el => {
             if (el.tagName === 'ASIDE' && location.pathname.startsWith('/topic/')) el.setAttribute('data-zb-topic-sidebar', '');
         });
-        main.parentElement.setAttribute('data-zb-main-wrap', '');
-        const content = main.querySelector('.Topstory, .QuestionPage, [data-za-detail-view-path-module="TopicItem"], .Search-container');
-        for (let el = content?.parentElement; el && el !== main; el = el.parentElement) {
-            el.setAttribute('data-zb-main-wrap', '');
-        }
-        const questionColumn = main.querySelector('.Question-mainColumn');
-        if (questionColumn) {
-            for (let el = questionColumn.parentElement; el && !el.matches('.QuestionPage') && el !== main; el = el.parentElement) {
-                el.setAttribute('data-zb-question-wrap', '');
-            }
-        }
     }
 
     // 搜索页的列容器和侧栏已改版：沿稳定的 SearchMain / SearchTabs 标记定位。
@@ -1297,14 +1303,42 @@ html[data-zb-lean] .TopstoryItem .RichContent-inner {line-height: 1.8;}
 /* 回答间文字链广告、侧栏广告和信息流广告。 */
 .pc-article-answer-text-chain, .pc-article-answer-big-img, .Pc-card.Card, .TopstoryItem--advertCard,
 .Pc-Business-Card-PcTopFeedBanner, .Topstory-advertCard, .Pc-feedAd-container {display: none !important;}
-/* 标题、排序栏和回答共用宽屏宽度，清除新版回答容器的响应式侧边留白。 */
-html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionPage {width: 100% !important; min-width: 0 !important; max-width: var(--zb-width) !important; margin-inline: auto !important; box-sizing: border-box;}
-html[data-zb-question][data-zb-wide-layout][data-zb-lean] [data-zb-question-wrap] {width: 100% !important; min-width: 0 !important; max-width: none !important; margin-inline: 0 !important; padding-inline: 0 !important; box-sizing: border-box;}
-html[data-zb-question][data-zb-wide-layout][data-zb-lean] .Question-mainColumn,
-html[data-zb-question][data-zb-wide-layout][data-zb-lean] .Question-mainColumn .ListShortcut {width: 100% !important; min-width: 0 !important; max-width: none !important; margin-inline: 0 !important; box-sizing: border-box;}
+/* 问题页使用单一面板，标题、操作和回答列表共享同一条网格线。 */
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] [data-za-detail-view-path-module="QuestionDescription"],
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] [data-za-detail-view-path-module="QuestionItem"] {width: min(var(--zb-width), calc(100vw - 48px)) !important; min-width: 0 !important; max-width: min(var(--zb-width), calc(100vw - 48px)) !important; margin-inline: auto !important; box-sizing: border-box;}
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionHeader[data-zb-question-header] {width: 100% !important; max-width: 100% !important; margin: 16px 0 20px !important; padding: 0 !important; overflow: hidden; border: 1px solid rgba(133,144,166,.18) !important; border-radius: 16px !important; box-sizing: border-box; background: #fff !important;}
+html[data-zb-question][data-zb-wide-layout][data-zb-lean][data-theme=dark] .QuestionHeader[data-zb-question-header] {background: #2d333b !important; border-color: #3b444f !important;}
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionHeader[data-zb-question-header]:has(.QuestionHeader-content[data-zb-question-content]) .QuestionHeader-content.isLogin {display: none !important;}
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionHeader-content[data-zb-question-content] {display: block !important; width: 100% !important; max-width: none !important; min-width: 0 !important; padding: 0 !important; box-sizing: border-box; background: transparent !important;}
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionHeader-main[data-zb-question-heading] {width: auto !important; min-width: 0; max-width: none !important; margin: 0 !important; padding: 28px 32px 26px !important; border: 0 !important; border-radius: 0 !important; box-sizing: border-box; background: transparent !important;}
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] [data-zb-question-stats] {display: none !important;}
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionHeader-footer {margin: 0 !important; padding: 0 !important; border-top: 1px solid rgba(133,144,166,.18) !important; background: transparent !important;}
+html[data-zb-question][data-zb-wide-layout][data-zb-lean][data-theme=dark] .QuestionHeader-footer {border-top-color: #3b444f !important;}
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionHeader-footer-inner {display: block !important; width: 100% !important; max-width: none !important; padding: 16px 32px !important; box-sizing: border-box;}
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionHeader-footer-main[data-zb-question-operations] {display: flex !important; flex-direction: row !important; flex-wrap: wrap; align-items: center; gap: 10px 18px; width: 100% !important; max-width: none !important; min-width: 0; padding: 0 !important; margin: 0 !important;}
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionHeader-footer-main[data-zb-question-operations] .QuestionButtonGroup {flex: 0 0 auto;}
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionHeader-footer-main[data-zb-question-operations] .QuestionHeaderActions {display: flex !important; flex: 1 1 420px; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px 14px;}
+html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionHeader-footer-main[data-zb-question-operations] .QuestionHeaderActions > * {margin: 0 !important;}
+/* 回答列不能依赖宽屏开关状态，始终与问题页主面板对齐。 */
+html[data-zb-question][data-zb-wide-layout] main.App-main,
+html[data-zb-question][data-zb-wide-layout] .QuestionPage {width: min(var(--zb-width), calc(100vw - 48px)) !important; min-width: 0 !important; max-width: min(var(--zb-width), calc(100vw - 48px)) !important; margin-inline: auto !important; box-sizing: border-box;}
+html[data-zb-question][data-zb-wide-layout] [data-zb-main-wrap],
+html[data-zb-question][data-zb-wide-layout] [data-zb-question-wrap] {width: 100% !important; min-width: 0 !important; max-width: none !important; margin-inline: 0 !important; padding-inline: 0 !important; box-sizing: border-box; flex: 1 1 auto !important;}
+html[data-zb-question][data-zb-wide-layout] .Question-mainColumn + .Question-sideColumn,
+html[data-zb-question][data-zb-wide-layout] .Question-sideColumn,
+html[data-zb-question][data-zb-wide-layout] .GlobalSideBar {display: none !important;}
+html[data-zb-question][data-zb-wide-layout] .Question-mainColumn,
+html[data-zb-question][data-zb-wide-layout] .Question-mainColumn .List,
+html[data-zb-question][data-zb-wide-layout] .Question-mainColumn .ListShortcut,
+html[data-zb-question][data-zb-wide-layout] .Question-mainColumn > .Card,
+html[data-zb-question][data-zb-wide-layout] .Question-mainColumn .AnswersNavWrapper,
+html[data-zb-question][data-zb-wide-layout] .Question-mainColumn .List > *,
+html[data-zb-question][data-zb-wide-layout] .Question-mainColumn .List-item,
+html[data-zb-question][data-zb-wide-layout] .Question-mainColumn .AnswerItem,
+html[data-zb-question][data-zb-wide-layout] [data-zb-answer-card] {width: 100% !important; min-width: 0 !important; max-width: none !important; margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box;}
 html[data-zb-question][data-zb-lean] .Question-mainColumn .Card {border-radius: 16px !important;}
 html[data-zb-question][data-zb-lean] .Question-mainColumn .AnswerItem {padding: 22px 24px; box-sizing: border-box;}
-html[data-zb-question][data-zb-lean] .Question-mainColumn .RichContent-inner {font-size: 17px; line-height: 1.85; overflow-wrap: anywhere;}
+html[data-zb-question][data-zb-lean] .Question-mainColumn .RichContent-inner {max-width: 78ch; font-size: 17px; line-height: 1.85; overflow-wrap: anywhere;}
 html[data-zb-question][data-zb-lean] .Question-mainColumn .RichContent-inner img {max-width: 100%; height: auto;}
 html[data-zb-question] [data-zb-answer-list] {background: transparent !important; box-shadow: none !important;}
 html[data-zb-question] [data-zb-answer-card] {margin-block: 16px !important; border: 1px solid rgba(133,144,166,.16) !important; border-radius: 16px !important; box-shadow: none !important; background: #fff !important;}
@@ -1414,6 +1448,12 @@ html[data-theme=dark] .LeanAppHeaderBar :is(.Messages-icon,.Notifications-icon) 
 [data-zb-header-host] {transition: transform .18s ease !important;}
 html[data-zb-header-hidden] [data-zb-header-host]:not(:focus-within):not(:hover) {transform: translateY(-110%) !important; pointer-events: none;}
 @media (max-width: 700px) {
+    html[data-zb-question][data-zb-wide-layout][data-zb-lean] main.App-main,
+    html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionPage,
+    html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionHeader {width: 100% !important; max-width: 100% !important; min-width: 0 !important;}
+    html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionHeader[data-zb-question-header] {margin: 10px 0 14px !important; border-radius: 12px !important;}
+    html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionHeader-main[data-zb-question-heading] {padding: 20px 18px 18px !important;}
+    html[data-zb-question][data-zb-wide-layout][data-zb-lean] .QuestionHeader-footer-inner {padding: 12px 18px !important;}
     html[data-zb-question] [data-zb-question-heading] {padding: 18px;}
     html[data-zb-question] [data-zb-question-operations] .QuestionButtonGroup {gap: 8px;}
     html[data-zb-question] [data-zb-question-operations] .QuestionButtonGroup > button {min-height: 40px; padding-inline: 12px;}
