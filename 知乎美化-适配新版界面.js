@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         知乎美化 · 2026 首页适配
-// @version      0.1.19
+// @version      0.1.21
 // @author       sven
 // @description  新版首页与搜索页宽屏、圆角卡片、隐藏搜索AI总结、4种暗色方案、评论配色、广告过滤、屏蔽首页文章、醒目标记盐选和付费回答、稳定的长回答预览及开关、回答列表下拉加载修复、左侧导航开关、隐藏看山狗、图片高度限制和滚动隐藏顶栏
 // @match        *://www.zhihu.com/*
@@ -28,10 +28,12 @@
         ['menu_widescreenDisplayQuestion', '问题页', '宽屏显示', true],
         ['menu_widescreenDisplaySearch', '搜索页、话题页', '宽屏显示', true],
         ['menu_widescreenDisplayCollection', '收藏页', '宽屏显示', true],
-        ['menu_widescreenDisplayPost', '文章页(暂不可用)', '宽屏显示', false],
+        ['menu_widescreenDisplayPost', '文章页（专栏）', '宽屏显示', true],
         ['menu_widescreenDisplayPeople', '用户主页', '用户主页', false],
         ['menu_widescreenDisplayWidth', '宽屏宽度', '宽屏宽度 (默认 1440，随窗口缩小)', '1440'],
+        ['menu_widescreenDisplayQuestionFontSize', '问题页正文字号', '默认与主页一致，可按习惯放大', 'auto'],
         ['menu_darkMode', '暗黑模式', '暗黑模式', true],
+        ['menu_darkModeFollowSystem', '暗黑模式跟随系统', '根据系统深浅色自动切换暗黑模式', false],
         ['menu_darkModeType', '暗黑模式切换（1~4）', '暗黑模式切换', 1],
         ['menu_picHeight', '调整图片最大高度', '调整图片最大高度', true],
         ['menu_postimg', '隐藏文章开头大图', '隐藏文章开头大图', true],
@@ -39,7 +41,8 @@
         ['menu_showLeftNav', '显示左侧导航', '显示左侧导航', false],
         ['menu_hideArticles', '屏蔽首页文章', '屏蔽首页文章', true],
         ['menu_markPaidAnswers', '标记盐选和付费回答', '在标题或作者旁显示醒目的盐选、付费标识', true],
-        ['menu_autoFoldAnswers', '列表自动折叠长回答', '问题列表使用摘要预览；单条回答页保留原生展开行为', true]
+        ['menu_autoFoldAnswers', '列表自动折叠长回答', '问题列表使用摘要预览；单条回答页保留原生展开行为', true],
+        ['menu_hideReward', '隐藏回答底部送礼物', '隐藏回答底部的送礼物/赞赏区域', false]
     ], menu_ID = [];
     for (let i=0;i<menu_ALL.length;i++){ // 如果读取到的值为 null 就写入默认值
         if (GM_getValue(menu_ALL[i][0]) == null){GM_setValue(menu_ALL[i][0], menu_ALL[i][3])};
@@ -51,13 +54,26 @@
     let layoutDirty = false, pageDirty = false;
     const changedRoots = new Set();
     let answerLoadTimer = 0, answerLoadAttempts = 0;
+    const darkSchemeMedia = window.matchMedia?.('(prefers-color-scheme: dark)');
+    function isDarkModeActive() {
+        return menu_value('menu_darkModeFollowSystem') ? !!darkSchemeMedia?.matches : !!menu_value('menu_darkMode');
+    }
+    darkSchemeMedia?.addEventListener?.('change', () => {
+        if (menu_value('menu_darkModeFollowSystem')) addStyle();
+    });
     const layoutObserver = new MutationObserver(records => {
         let answerListChanged = false;
         const foldRoots = new Set();
-        // 同一批变更中的浮条只检查一次，在绘制前处理，不等待 120ms 美化队列。
-        hideSelectionToolbar(records.map(record => record.target.nodeType === 1 ? record.target : record.target.parentElement).filter(Boolean));
+        const portalTargets = [];
         for (const record of records) {
             const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+            if (target === document.body) {
+                for (const node of record.addedNodes) {
+                    if (node.nodeType === 1 && node.tagName === 'DIV' && node.id !== 'root') portalTargets.push(node);
+                }
+            } else if (target && !target.closest('#root')) {
+                portalTargets.push(target);
+            }
             if (!target || target.closest('style,script,.zb-answer-toggle,.zb-paid-badge')) continue;
             if (target.closest('[data-zb-selection-toolbar]')) continue;
             if (record.type === 'attributes') {
@@ -92,18 +108,20 @@
             if (inner) foldRoots.add(inner);
             if (!target.closest('.Question-mainColumn,.Topstory-mainColumn,.SearchMain,.Comments-container')) layoutDirty = true;
         }
+        // 仅检查 body 下非 #root 的浮条变更，避免全页子树变更触发重排。
+        if (portalTargets.length) hideSelectionToolbar(portalTargets);
         if (foldRoots.size) forEachWithin([...foldRoots], '.Question-mainColumn .AnswerItem', queueAnswerFold);
         // 慢请求的加载占位移除后，也要重新启用空批次补检查。
         if (answerListChanged) scheduleAnswerLoadCheck();
         if (changedRoots.size || layoutDirty) scheduleUpdate();
     });
     layoutObserver.observe(document.documentElement, {
-        childList: true, subtree: true, characterData: true, attributes: true,
+        childList: true, subtree: true, attributes: true,
         attributeFilter: ['class', 'style', 'hidden', 'open', 'href', 'disabled', 'tabindex', 'contenteditable', 'width', 'height', 'src']
     });
     // 知乎异步挂载时可能重置主题，只同步根节点，无需重扫回答或重建样式。
     const themeObserver = new MutationObserver(() => {
-        const theme = menu_value('menu_darkMode') && menu_value('menu_darkModeType') === 1 ? 'dark' : 'light';
+        const theme = isDarkModeActive() && menu_value('menu_darkModeType') === 1 ? 'dark' : 'light';
         if (getTheme() !== theme) setTheme(theme);
     });
     themeObserver.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
@@ -177,53 +195,38 @@
         scheduleUpdate();
     }
     addStyle();
+    document.addEventListener('DOMContentLoaded', () => {
+        updateLeanLayout();
+        updateContent(document);
+    }, {once: true});
     // 向下翻时自动隐藏顶栏
     if (menu_value('menu_hideTitle')) hideTitle();
 
-    // 注册脚本菜单
+    // 注册脚本菜单（统一收口到分组设置面板 + 高频暗黑快捷开关）
     function registerMenuCommand() {
         if (menu_ID.length){
             for (const id of menu_ID.filter(id => id != null)) GM_unregisterMenuCommand(id);
         }
         menu_ID = [];
-        for (let i=0;i<menu_ALL.length;i++){ // 循环注册脚本菜单
+        for (let i=0;i<menu_ALL.length;i++){
             menu_ALL[i][3] = GM_getValue(menu_ALL[i][0]);
-            if (menu_ALL[i][0] === 'menu_darkModeType') {
-                if (menu_ALL[i][3] > 4){ // 避免在减少 raw 数组后，用户储存的数据大于数组而报错
-                    menu_ALL[i][3] = 1;
-                    GM_setValue('menu_darkModeType', menu_ALL[i][3]);
-                }
-                menu_ID[i] = GM_registerMenuCommand(`${menu_num(menu_ALL[i][3])} ${menu_ALL[i][1]}`, function(){menu_toggle(`${menu_ALL[i][3]}`,`${menu_ALL[i][0]}`)});
-            } else if (menu_ALL[i][0] === 'menu_widescreenDisplay'){
-                    menu_ID[i] = GM_registerMenuCommand(`#️⃣ ${menu_ALL[i][1]}`, function(){menu_setting('checkbox', menu_ALL[i][1], menu_ALL[i][2], true, [menu_ALL[i+1], menu_ALL[i+2], menu_ALL[i+3], menu_ALL[i+4], menu_ALL[i+5], menu_ALL[i+6], menu_ALL[i+7]])});
-            } else if (menu_ALL[i][0].indexOf('menu_widescreenDisplay') === -1) {
-                menu_ID[i] = GM_registerMenuCommand(`${menu_ALL[i][3]?'✅':'❌'} ${menu_ALL[i][1]}`, function(){menu_switch(`${menu_ALL[i][3]}`,`${menu_ALL[i][0]}`,`${menu_ALL[i][2]}`)});
+            if (menu_ALL[i][0] === 'menu_darkModeType' && (menu_ALL[i][3] < 1 || menu_ALL[i][3] > 4)) {
+                menu_ALL[i][3] = 1;
+                GM_setValue('menu_darkModeType', 1);
             }
         }
+        menu_ID.push(GM_registerMenuCommand('⚙️ 知乎美化设置', openSettingsDialog));
+        const darkActive = isDarkModeActive();
+        const darkLabel = menu_value('menu_darkModeFollowSystem')
+            ? `${darkActive ? '🌙' : '☀️'} 暗黑模式（跟随系统）`
+            : `${darkActive ? '🌙' : '☀️'} 暗黑模式：${darkActive ? '已开启' : '已关闭'}`;
+        menu_ID.push(GM_registerMenuCommand(darkLabel, () => {
+            if (menu_value('menu_darkModeFollowSystem')) GM_setValue('menu_darkModeFollowSystem', false);
+            GM_setValue('menu_darkMode', !darkActive);
+            registerMenuCommand();
+            addStyle();
+        }));
     }
-
-    // 切换暗黑模式
-    function menu_toggle(menu_status, Name) {
-        GM_setValue(Name, Number(menu_status) >= 4 ? 1 : Number(menu_status) + 1);
-        registerMenuCommand();
-        addStyle();
-    };
-
-    // 菜单数字图标
-    function menu_num(num) {
-        return ['0️⃣','1️⃣','2️⃣','3️⃣','4️⃣','5️⃣','6️⃣','7️⃣','8️⃣','9️⃣','🔟'][num]
-    }
-
-    // 菜单开关
-    function menu_switch(menu_status, Name, Tips) {
-        GM_setValue(Name, menu_status !== 'true');
-        registerMenuCommand();
-        addStyle();
-        if (Name === 'menu_hideTitle') {
-            if (menu_value(Name)) hideTitle();
-            else document.documentElement.removeAttribute('data-zb-header-hidden');
-        }
-    };
 
     // 返回菜单值
     function menu_value(menuName) {
@@ -234,40 +237,84 @@
         }
     }
 
-
-    // 脚本设置
-    function menu_setting(type, title, tips, line, menu) {
+    // 统一分组设置面板
+    function openSettingsDialog() {
         const existing = document.querySelector('dialog.zhihuE_SettingRoot');
         if (existing) { existing.querySelector('.zhihuE_SettingClose').focus(); return; }
         const previousFocus = document.activeElement;
         const style = document.createElement('style');
         style.className = 'zhihuE_SettingStyle';
         style.textContent = `
-.zhihuE_SettingRoot {--zb-setting-bg:#fff;--zb-setting-text:#283747;--zb-setting-muted:#526476;--zb-setting-line:#d4dce5;--zb-setting-input:#f4f7fa;color-scheme:light;box-sizing:border-box;width:480px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);margin:auto;padding:0;overflow:auto;border:1px solid var(--zb-setting-line);border-radius:16px;background:var(--zb-setting-bg);color:var(--zb-setting-text);box-shadow:0 16px 48px rgba(0,0,0,.24);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;}
+.zhihuE_SettingRoot {--zb-setting-bg:#fff;--zb-setting-text:#283747;--zb-setting-muted:#526476;--zb-setting-line:#d4dce5;--zb-setting-input:#f4f7fa;color-scheme:light;box-sizing:border-box;width:520px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);margin:auto;padding:0;overflow:auto;border:1px solid var(--zb-setting-line);border-radius:16px;background:var(--zb-setting-bg);color:var(--zb-setting-text);box-shadow:0 16px 48px rgba(0,0,0,.24);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;}
 .zhihuE_SettingRoot::backdrop {background:rgba(13,19,27,.65);}
-.zhihuE_SettingHeader {display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 22px 12px;}
-.zhihuE_SettingHeader h2 {margin:0;font-size:19px;font-weight:650;color:inherit;}
+.zhihuE_SettingHeader {position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 22px 12px;background:var(--zb-setting-bg);border-bottom:1px solid var(--zb-setting-line);}
+.zhihuE_SettingHeader h2 {margin:0;font-size:18px;font-weight:650;color:inherit;}
 .zhihuE_SettingClose {display:grid;place-items:center;flex:none;width:36px;height:36px;padding:0;border:0;border-radius:9px;background:transparent;color:var(--zb-setting-muted);cursor:pointer;}
 .zhihuE_SettingClose:hover {background:var(--zb-setting-input);color:var(--zb-setting-text);}
-.zhihuE_SettingMain {padding:0 22px 22px;}
+.zhihuE_SettingMain {padding:14px 22px 22px;}
 .zhihuE_SettingMain > p {margin:0 0 14px;color:var(--zb-setting-muted);font-size:13px;}
-.zhihuE_SettingOption {display:flex;align-items:center;gap:12px;min-height:42px;padding:3px 0;cursor:pointer;}
-.zhihuE_SettingOption input {flex:none;width:17px;height:17px;margin:0;accent-color:#2f6feb;cursor:pointer;}
-.zhihuE_SettingWidth {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-top:14px;padding-top:18px;border-top:1px solid var(--zb-setting-line);}
-.zhihuE_SettingWidth small {display:block;margin-top:2px;color:var(--zb-setting-muted);font-size:12px;}
-.zhihuE_SettingWidth input {box-sizing:border-box;width:108px;max-width:100%;min-height:38px;padding:6px 10px;border:1px solid var(--zb-setting-line);border-radius:8px;background:var(--zb-setting-input);color:var(--zb-setting-text);font:inherit;font-variant-numeric:tabular-nums;}
-.zhihuE_SettingRoot :is(button,input):focus-visible {outline:2px solid #5898ff;outline-offset:3px;}
+.zhihuE_SettingSection {margin-top:16px;padding-top:16px;border-top:1px solid var(--zb-setting-line);}
+.zhihuE_SettingSection:first-of-type {margin-top:0;padding-top:0;border-top:0;}
+.zhihuE_SettingSection h3 {margin:0 0 10px;font-size:13px;font-weight:650;color:var(--zb-setting-muted);letter-spacing:.3px;}
+.zhihuE_SettingGrid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px;}
+.zhihuE_SettingOption {display:flex;align-items:center;gap:10px;min-height:36px;padding:2px 0;cursor:pointer;}
+.zhihuE_SettingOption input {flex:none;width:16px;height:16px;margin:0;accent-color:#2f6feb;cursor:pointer;}
+.zhihuE_SettingOption:has(input:disabled) {opacity:.5;cursor:not-allowed;}
+.zhihuE_SettingRow {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding-top:12px;border-top:1px dashed var(--zb-setting-line);}
+.zhihuE_SettingRow small {display:block;margin-top:2px;color:var(--zb-setting-muted);font-size:12px;}
+.zhihuE_SettingRow input, .zhihuE_SettingRow select {box-sizing:border-box;min-width:132px;max-width:100%;min-height:36px;padding:5px 10px;border:1px solid var(--zb-setting-line);border-radius:8px;background:var(--zb-setting-input);color:var(--zb-setting-text);font:inherit;font-variant-numeric:tabular-nums;}
+.zhihuE_SettingPresets {display:flex;flex-wrap:wrap;gap:8px;flex:1 0 100%;margin-top:2px;}
+.zhihuE_SettingPreset {padding:5px 11px;border:1px solid var(--zb-setting-line);border-radius:8px;background:var(--zb-setting-input);color:var(--zb-setting-muted);font:12px/1.4 inherit;cursor:pointer;}
+.zhihuE_SettingPreset:hover {color:var(--zb-setting-text);border-color:#5898ff;}
+.zhihuE_SettingPreset[aria-pressed="true"] {background:#2f6feb;border-color:#2f6feb;color:#fff;}
+.zhihuE_SettingRoot :is(button,input,select):focus-visible {outline:2px solid #5898ff;outline-offset:3px;}
 [data-theme=dark] .zhihuE_SettingRoot {--zb-setting-bg:#2d333b;--zb-setting-text:#c6d0dc;--zb-setting-muted:#9baabd;--zb-setting-line:#46515f;--zb-setting-input:#252c34;color-scheme:dark;}
-@media(max-width:480px) {.zhihuE_SettingHeader {padding:16px 18px 10px;}.zhihuE_SettingMain {padding:0 18px 18px;}.zhihuE_SettingOption {min-height:44px;}}
+@media(max-width:480px) {.zhihuE_SettingHeader {padding:14px 18px 10px;}.zhihuE_SettingMain {padding:12px 18px 18px;}.zhihuE_SettingGrid {grid-template-columns:1fr;}.zhihuE_SettingOption {min-height:40px;}}
 `;
         document.head.append(style);
+        const checkboxHtml = (key, label, disabled = false) =>
+            `<label class="zhihuE_SettingOption"><input type="checkbox" value="${key}" ${GM_getValue(key) ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span>${label}</span></label>`;
+        const followSystem = !!GM_getValue('menu_darkModeFollowSystem');
+        const currentWidth = String(GM_getValue('menu_widescreenDisplayWidth'));
+        const currentFontSize = String(GM_getValue('menu_widescreenDisplayQuestionFontSize') || 'auto');
+        const currentDarkType = Number(GM_getValue('menu_darkModeType')) || 1;
         const dialog = document.createElement('dialog');
         dialog.className = 'zhihuE_SettingRoot';
         dialog.setAttribute('aria-labelledby', 'zb-setting-title');
         dialog.setAttribute('aria-describedby', 'zb-setting-description');
-        dialog.innerHTML = `<div class="zhihuE_SettingHeader"><h2 id="zb-setting-title">${title}</h2><button type="button" class="zhihuE_SettingClose" aria-label="关闭设置" autofocus><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div class="zhihuE_SettingMain"><p id="zb-setting-description">${tips}</p>${menu.map(item => item[0] === 'menu_widescreenDisplayWidth'
-            ? `<label class="zhihuE_SettingWidth"><span>宽屏最大宽度<small id="zb-setting-width-help">640–2400 px，随窗口自动缩小</small></span><input name="${item[0]}" type="number" min="640" max="2400" step="1" inputmode="numeric" aria-describedby="zb-setting-width-help" value="${GM_getValue(item[0])}"></label>`
-            : `<label class="zhihuE_SettingOption"><input name="zhihuE_Setting_Checkbox" type="checkbox" value="${item[0]}" ${GM_getValue(item[0]) ? 'checked' : ''}><span>${item[1]}</span></label>`).join('')}</div>`;
+        dialog.innerHTML = `<div class="zhihuE_SettingHeader"><h2 id="zb-setting-title">知乎美化设置</h2><button type="button" class="zhihuE_SettingClose" aria-label="关闭设置" autofocus><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div class="zhihuE_SettingMain"><p id="zb-setting-description">所有修改立即生效并自动保存。</p>
+            <section class="zhihuE_SettingSection"><h3>宽屏与排版</h3>
+                <div class="zhihuE_SettingGrid">
+                    ${checkboxHtml('menu_widescreenDisplayIndex', '首页宽屏')}
+                    ${checkboxHtml('menu_widescreenDisplayQuestion', '问题页宽屏')}
+                    ${checkboxHtml('menu_widescreenDisplaySearch', '搜索页 / 话题页')}
+                    ${checkboxHtml('menu_widescreenDisplayCollection', '收藏页宽屏')}
+                    ${checkboxHtml('menu_widescreenDisplayPost', '文章页（专栏）')}
+                    ${checkboxHtml('menu_widescreenDisplayPeople', '用户主页宽屏')}
+                </div>
+                <div class="zhihuE_SettingRow"><label for="zb-setting-width-input"><span>宽屏最大宽度<small id="zb-setting-width-help">640–2400 px，随窗口自动缩小</small></span></label><input id="zb-setting-width-input" name="menu_widescreenDisplayWidth" type="number" min="640" max="2400" step="1" inputmode="numeric" aria-describedby="zb-setting-width-help" value="${currentWidth}"><div class="zhihuE_SettingPresets" role="group" aria-label="宽屏快捷宽度">${[['1080', '舒适 1080'], ['1280', '标准 1280'], ['1440', '宽屏 1440']].map(([val, label]) => `<button type="button" class="zhihuE_SettingPreset" data-width="${val}" aria-pressed="${currentWidth === val}">${label}</button>`).join('')}</div></div>
+                <label class="zhihuE_SettingRow"><span>问题页正文字号<small id="zb-setting-fontsize-help">默认与主页一致，可按习惯放大</small></span><select name="menu_widescreenDisplayQuestionFontSize" aria-describedby="zb-setting-fontsize-help">${[['auto', '跟随主页'], ['16px', '16 px'], ['17px', '17 px']].map(([val, label]) => `<option value="${val}" ${currentFontSize === val ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+            </section>
+            <section class="zhihuE_SettingSection"><h3>外观与暗黑</h3>
+                <div class="zhihuE_SettingGrid">
+                    ${checkboxHtml('menu_darkMode', '暗黑模式', followSystem)}
+                    ${checkboxHtml('menu_darkModeFollowSystem', '暗黑跟随系统')}
+                    ${checkboxHtml('menu_hideTitle', '向下翻自动隐藏顶栏')}
+                    ${checkboxHtml('menu_showLeftNav', '显示左侧导航')}
+                </div>
+                <label class="zhihuE_SettingRow"><span>暗黑模式方案<small>方案 1 为定制深灰主题，其余为滤镜方案</small></span><select name="menu_darkModeType">${[[1, '方案 1 · 柔和深灰'], [2, '方案 2 · 反色模式'], [3, '方案 3 · 降低亮度'], [4, '方案 4 · 护眼暖暗']].map(([val, label]) => `<option value="${val}" ${currentDarkType === val ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+            </section>
+            <section class="zhihuE_SettingSection"><h3>净化与阅读</h3>
+                <div class="zhihuE_SettingGrid">
+                    ${checkboxHtml('menu_hideArticles', '屏蔽首页文章')}
+                    ${checkboxHtml('menu_markPaidAnswers', '标记盐选和付费回答')}
+                    ${checkboxHtml('menu_autoFoldAnswers', '列表自动折叠长回答')}
+                    ${checkboxHtml('menu_picHeight', '限制图片最大高度')}
+                    ${checkboxHtml('menu_postimg', '隐藏文章开头大图')}
+                    ${checkboxHtml('menu_hideReward', '隐藏回答底部送礼物')}
+                </div>
+            </section>
+        </div>`;
         document.body.append(dialog);
         const close = () => dialog.close();
         dialog.querySelector('.zhihuE_SettingClose').addEventListener('click', close);
@@ -281,14 +328,51 @@
             dialog.remove(); style.remove();
             if (previousFocus?.isConnected) previousFocus.focus({preventScroll:true});
         }, {once:true});
+        const darkToggle = dialog.querySelector('input[value="menu_darkMode"]');
         dialog.querySelectorAll('input[type=checkbox]').forEach(input => {
-            input.addEventListener('change', () => {GM_setValue(input.value, input.checked);registerMenuCommand();addStyle();});
+            input.addEventListener('change', () => {
+                GM_setValue(input.value, input.checked);
+                if (input.value === 'menu_darkModeFollowSystem' && darkToggle) darkToggle.disabled = input.checked;
+                registerMenuCommand();
+                addStyle();
+                if (input.value === 'menu_hideTitle') {
+                    if (input.checked) hideTitle();
+                    else document.documentElement.removeAttribute('data-zb-header-hidden');
+                }
+            });
         });
-        dialog.querySelector('input[type=number]')?.addEventListener('change', event => {
+        const widthInput = dialog.querySelector('input[type=number]');
+        const syncWidthPresets = value => {
+            dialog.querySelectorAll('.zhihuE_SettingPreset').forEach(btn => {
+                btn.setAttribute('aria-pressed', String(btn.dataset.width === String(value)));
+            });
+        };
+        widthInput?.addEventListener('change', event => {
             const input = event.currentTarget;
             const width = Math.round(Math.min(2400, Math.max(640, Number(input.value) || 1440)));
             input.value = String(width);
+            syncWidthPresets(width);
             GM_setValue(input.name, input.value);registerMenuCommand();addStyle();
+        });
+        dialog.querySelectorAll('.zhihuE_SettingPreset').forEach(btn => {
+            btn.addEventListener('click', () => {
+                if (!widthInput) return;
+                widthInput.value = btn.dataset.width;
+                syncWidthPresets(btn.dataset.width);
+                GM_setValue(widthInput.name, widthInput.value);registerMenuCommand();addStyle();
+            });
+        });
+        dialog.querySelector('select[name="menu_widescreenDisplayQuestionFontSize"]')?.addEventListener('change', event => {
+            const select = event.currentTarget;
+            const size = ['auto', '16px', '17px'].includes(select.value) ? select.value : 'auto';
+            select.value = size;
+            GM_setValue(select.name, size);registerMenuCommand();addStyle();
+        });
+        dialog.querySelector('select[name="menu_darkModeType"]')?.addEventListener('change', event => {
+            const select = event.currentTarget;
+            const type = Math.min(4, Math.max(1, Number(select.value) || 1));
+            select.value = String(type);
+            GM_setValue(select.name, type);registerMenuCommand();addStyle();
         });
         dialog.showModal();
     }
@@ -300,6 +384,8 @@
         syncAnswerFoldAccess.cache = new WeakMap();
         const width = Number(GM_getValue('menu_widescreenDisplayWidth'));
         if (!Number.isFinite(width) || width < 640 || width > 2400) GM_setValue('menu_widescreenDisplayWidth', '1440');
+        const questionFontSize = GM_getValue('menu_widescreenDisplayQuestionFontSize');
+        if (!['auto', '16px', '17px'].includes(questionFontSize)) GM_setValue('menu_widescreenDisplayQuestionFontSize', 'auto');
         updateLeanLayout();
         updateContent(document);
         let style = `/* 屏蔽登录提示（问题页中间的元素） */
@@ -323,53 +409,52 @@ html[data-theme="light"] .AppHeader-userInfo Button svg, .SearchBar-searchButton
 html[data-theme="light"] .AppHeader-userInfo button>div {color: #8590a6 !important;}
 html[data-theme="light"] .Input-wrapper.Input-wrapper--grey {background: #f6f6f6 !important;}
 html[data-theme="light"] .SearchBar input {color: #121212 !important;}
-html[data-theme="light"] .SearchBar input::placeholder, html[data-theme="light"] .SearchBar input::-webkit-input-placeholder, html[data-theme="light"] {color: #919baf !important;}
+html[data-theme="light"] .SearchBar input::placeholder, html[data-theme="light"] .SearchBar input::-webkit-input-placeholder {color: #919baf !important;}
 html[data-theme="light"] .Button--primary.Button--blue {color: #fff !important;background-color: #06f !important;}
 /* 右上角 通知/私信 红点颜色 */
 html[data-theme=light] .AppHeader-notifications:not([aria-label=通知])>div:first-of-type, html[data-theme=light] .AppHeader-messages:not([aria-label=私信])>div:first-of-type {color: #ffffff !important;border: 2px solid #ffffff !important;}
 
             `,
-            style_widescreenDisplayIndex = `/* 宽屏显示 - 首页 */
+            style_widescreenDisplayIndex = `/* 宽屏显示 - 首页（新版由 leanStyles 接管，此处仅保留非 lean 回退） */
 .Topstory-mainColumn {width: 100% !important; min-width: 0 !important; box-sizing: border-box; flex: 1 1 auto !important;}
 .Topstory-container > [data-zb-sidebar], .Topstory-sideBar, .Topstory [data-za-detail-view-path-module="RightSideBar"] {display: none !important;}
-.Topstory-container {width: ${GM_getValue('menu_widescreenDisplayWidth')}px;}
-@media only screen and (max-width: ${Number(GM_getValue('menu_widescreenDisplayWidth'))+50}px) {.Topstory-container {width: 97% !important;}}
+html:not([data-zb-lean]) .Topstory-container {width: min(var(--zb-width), 97vw);}
 `,
-            style_widescreenDisplayQuestion = `/* 宽屏显示 - 问题页 */
-.QuestionWaiting-mainColumn {width: inherit !important;}
+            style_widescreenDisplayQuestion = `/* 宽屏显示 - 问题页（新版由 leanStyles 接管，此处仅保留通用及非 lean 回退） */
+.QuestionWaiting-mainColumn {width: inherit !important; margin-right: 0 !important;}
 .Question-mainColumn+div,[data-za-detail-view-path-module="RightSideBar"], .Question-sideColumn, .GlobalSideBar {display: none !important;}
-.QuestionWaiting-mainColumn {margin-right: 0 !important;}
-.Question-mainColumn, .ListShortcut {width: ${GM_getValue('menu_widescreenDisplayWidth')}px; margin: auto!important;}
-@media only screen and (max-width: ${Number(GM_getValue('menu_widescreenDisplayWidth'))+50}px) {.Question-mainColumn, .ListShortcut {width: auto !important;}}
-@media only screen and (max-width: ${GM_getValue('menu_widescreenDisplayWidth')-100}px) {.Question-mainColumn, .ListShortcut {width: 98.5% !important;}}
+html:not([data-zb-lean]) .Question-mainColumn, html:not([data-zb-lean]) .ListShortcut {width: min(var(--zb-width), 98.5vw); margin: auto !important;}
 .AuthorInfo {max-width: 100% !important;}
 `,
-            style_widescreenDisplaySearch = `/* 宽屏显示 - 搜索页 */
-.SearchMain, .App-main>[data-za-detail-view-path-module=TopicItem]>div:first-child {width: inherit !important;}
-.SearchMain+div {display: none !important;}
-.Search-container, .App-main>[data-za-detail-view-path-module=TopicItem] {width: ${GM_getValue('menu_widescreenDisplayWidth')}px;}
-@media only screen and (max-width: ${Number(GM_getValue('menu_widescreenDisplayWidth'))+50}px) {.Search-container, .App-main>[data-za-detail-view-path-module=TopicItem] {width: 97.5% !important;}}
+            style_widescreenDisplaySearch = `/* 宽屏显示 - 搜索页/话题页（非 lean 回退） */
+html:not([data-zb-lean]) .SearchMain, html:not([data-zb-lean]) .App-main>[data-za-detail-view-path-module=TopicItem]>div:first-child {width: inherit !important;}
+html:not([data-zb-lean]) .SearchMain+div {display: none !important;}
+html:not([data-zb-lean]) .Search-container, html:not([data-zb-lean]) .App-main>[data-za-detail-view-path-module=TopicItem] {width: min(var(--zb-width), 97.5vw);}
 `,
             style_widescreenDisplayCollection = `/* 宽屏显示 - 收藏页 */
 .CollectionsDetailPage-mainColumn {width: inherit !important;}
 .CollectionsDetailPage-mainColumn+div {display: none !important;}
-.CollectionsDetailPage {width: ${GM_getValue('menu_widescreenDisplayWidth')}px;}
-@media only screen and (max-width: ${Number(GM_getValue('menu_widescreenDisplayWidth'))+50}px) {.CollectionsDetailPage {width: 98.5% !important;}}
+.CollectionsDetailPage {width: min(var(--zb-width), 98.5vw);}
 `,
-            style_widescreenDisplayPost = `/* 宽屏显示 - 文章页 */
-.Post-content {min-width: auto !important;}
-.Post-SideActions {left: calc(10vw) !important;}
+            style_widescreenDisplayPost = `/* 宽屏显示 - 文章页（专栏） */
+.Post-content {min-width: 0 !important;}
 .Post-Row-Content-right {display: none !important;}
-.Post-Row-Content, .Post-Row-Content-left, .RichContent-actions {width: ${GM_getValue('menu_widescreenDisplayWidth')}px !important;}
-@media only screen and (max-width: ${Number(GM_getValue('menu_widescreenDisplayWidth'))+50}px) {.Post-Row-Content, .Post-Row-Content-left, .RichContent-actions {width: auto !important;}}
-@media only screen and (max-width: ${GM_getValue('menu_widescreenDisplayWidth')-100}px) {.Post-Row-Content, .Post-Row-Content-left, .RichContent-actions {width: 98% !important;}}
+.Post-NormalMain .Post-Header,
+.Post-NormalMain > div,
+.Post-NormalSub > div,
+.Post-Row-Content,
+.Post-Row-Content-left,
+.Post-RichTextContainer,
+.Post-Main .RichContent-actions {width: min(var(--zb-width), calc(100vw - 48px)) !important; max-width: min(var(--zb-width), calc(100vw - 48px)) !important; min-width: 0 !important; margin-inline: auto !important; box-sizing: border-box;}
+.Post-RichTextContainer .RichText {max-width: none !important;}
+.Post-Row-Content-left .Post-Header,
+.Post-Row-Content-left .Post-RichTextContainer,
+.Post-Row-Content-left .RichContent-actions {width: 100% !important; max-width: 100% !important;}
 `,
             style_widescreenDisplayPeople = `/* 宽屏显示 - 用户主页 */
 .Profile-mainColumn {width: inherit !important;}
 .Profile-mainColumn+div,[data-za-module="RightSideBar"],.Profile-sideColumn {display: none !important;}
-.Profile-main, #ProfileHeader {width: ${GM_getValue('menu_widescreenDisplayWidth')}px !important;}
-@media only screen and (max-width: ${Number(GM_getValue('menu_widescreenDisplayWidth'))+50}px) {.Profile-main, #ProfileHeader {width: auto !important;}}
-@media only screen and (max-width: ${GM_getValue('menu_widescreenDisplayWidth')-100}px) {.Profile-main, #ProfileHeader {width: 98.5% !important;}}
+.Profile-main, #ProfileHeader {width: min(var(--zb-width), 98.5vw) !important;}
 `,
             style_2 = `/* 隐藏在各列表中查看文章时开头显示的大图，不影响文章、专栏页面 */
 .RichContent img.ArticleItem-image {display: none !important;}
@@ -382,7 +467,7 @@ html[data-theme=light] .AppHeader-notifications:not([aria-label=通知])>div:fir
 `,
             style_darkMode_1 = `/* 暗黑模式（方案 1） */
 /* 首页工具条宽度 */
-html[data-theme=dark] .Card.TopstoryItem.TopstoryItem-isRecommend .ContentItem-actions, .Card.TopstoryItem.TopstoryItem-isFollow .ContentItem-actions {margin: 0 -16px -10px;}
+html[data-theme=dark] .Card.TopstoryItem.TopstoryItem-isRecommend .ContentItem-actions, html[data-theme=dark] .Card.TopstoryItem.TopstoryItem-isFollow .ContentItem-actions {margin: 0 -16px -10px;}
 /* 右上角 通知/私信 红点颜色 */
 html[data-theme=dark] .AppHeader-notifications:not([aria-label=通知])>div:first-of-type, html[data-theme=dark] .AppHeader-messages:not([aria-label=私信])>div:first-of-type {color: #ffffff !important;border: 2px solid #2d333b !important;}
 /* 文字颜色 */
@@ -449,8 +534,10 @@ html[data-theme=dark] .PushNotifications-item a {color: #8ab5e0 !important;}
 
 /* 封面大图/文章头部大图 */
 html[data-theme=dark] img.UserCover-image, html[data-theme=dark] img.TitleImage {opacity: 0.7 !important;}
-/* 其他图片 */
+/* 其他图片（悬停恢复原亮度便于查看图表和截图） */
 html[data-theme=dark] img {opacity: 0.8 !important;}
+html[data-theme=dark] .RichText img {transition: opacity .15s ease;}
+html[data-theme=dark] .RichText img:hover {opacity: 1 !important;}
 /* GIF 动图、放大图除外 */
 html[data-theme=dark] .GifPlayer img, html[data-theme=dark] .ImageView-img, html[data-theme=dark]>body>img {opacity: 1 !important;}
 
@@ -544,8 +631,8 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
 
 
 
-        // 如果开启了 [暗黑模式]
-        if (menu_value('menu_darkMode')) {
+        // 如果开启了 [暗黑模式]（或启用了跟随系统且系统为深色）
+        if (isDarkModeActive()) {
             // firefox 浏览器
             if (navigator.userAgent.toLowerCase().indexOf('firefox') > -1) {
                 style_darkMode_2 = style_darkMode_2_firefox
@@ -592,20 +679,22 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
         }
 
         if (location.pathname === '/' || location.pathname === '/hot' || location.pathname === '/follow') style += style_index;
-        if (menu_value('menu_darkMode') && menu_value('menu_darkModeType') === 1 && (location.pathname.indexOf('/special/') > -1 || location.pathname.indexOf('/pub/') > -1)) style += style_darkMode_2 + 'video {filter: invert(1) !important;}';
+        if (isDarkModeActive() && menu_value('menu_darkModeType') === 1 && (location.pathname.indexOf('/special/') > -1 || location.pathname.indexOf('/pub/') > -1)) style += style_darkMode_2 + 'video {filter: invert(1) !important;}';
 
         // 宽屏显示
         if (isHome() && menu_value('menu_widescreenDisplayIndex')) style += style_widescreenDisplayIndex;
         if (menu_value('menu_widescreenDisplayQuestion') && location.pathname.indexOf('/question/') > -1) style += style_widescreenDisplayQuestion;
         if (menu_value('menu_widescreenDisplaySearch') && (location.pathname === '/search' || location.pathname.indexOf('/club/') > -1 || location.pathname.indexOf('/topic/') > -1)) style += style_widescreenDisplaySearch;
         if (menu_value('menu_widescreenDisplayCollection') && location.pathname.indexOf('/collection/') > -1) style += style_widescreenDisplayCollection;
-        if (menu_value('menu_widescreenDisplayPost') && location.hostname.indexOf('zhuanlan') > -1 && (location.pathname.indexOf('/edit') === -1 || location.pathname.indexOf('/write') === -1)) style += style_widescreenDisplayPost;
+        if (menu_value('menu_widescreenDisplayPost') && location.hostname.indexOf('zhuanlan') > -1 && location.pathname.indexOf('/edit') === -1 && location.pathname.indexOf('/write') === -1) style += style_widescreenDisplayPost;
         if (menu_value('menu_widescreenDisplayPeople') && location.pathname.indexOf('/people/') > -1) style += style_widescreenDisplayPeople;
 
         // 调整图片最大高度
         if (menu_value('menu_picHeight')) style += style_4;
         // 隐藏文章开头大图
         if (menu_value('menu_postimg')) style += style_2;
+        // 隐藏回答底部送礼物/赞赏区域
+        if (menu_value('menu_hideReward')) style += '\n/* 隐藏回答底部送礼物 */\n.Reward {display: none !important;}\n';
 
         style += leanStyles() + searchStyles();
         if (style_Add.textContent !== style) style_Add.textContent = style;
@@ -619,6 +708,7 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
         if (isHome()) return !!menu_value('menu_widescreenDisplayIndex');
         if (location.pathname.startsWith('/question/')) return !!menu_value('menu_widescreenDisplayQuestion');
         if (location.pathname === '/search' || location.pathname.startsWith('/topic/')) return !!menu_value('menu_widescreenDisplaySearch');
+        if (location.hostname === 'zhuanlan.zhihu.com' && /^\/p\/\d+/.test(location.pathname)) return !!menu_value('menu_widescreenDisplayPost');
         return false;
     }
 
@@ -776,8 +866,9 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
             const host = getComputedStyle(header.parentElement).position === 'fixed' ? header.parentElement : header;
             host.setAttribute('data-zb-header-host', '');
         }
-        // 新版知乎继续使用 AppHeader，不能只依赖旧版 LeanAppHeaderBar 判断布局。
-        root.toggleAttribute('data-zb-lean', !!document.querySelector('header.LeanAppHeaderBar, header.AppHeader'));
+        // 首屏 DOM 尚未解析完成时，按主站路由预先启用 data-zb-lean，避免首屏先窄后宽的闪烁。
+        const leanReady = !!header || (document.readyState === 'loading' && location.hostname === 'www.zhihu.com' && !location.pathname.includes('/log'));
+        root.toggleAttribute('data-zb-lean', leanReady);
         root.toggleAttribute('data-zb-hide-left', !menu_value('menu_showLeftNav'));
         root.toggleAttribute('data-zb-hide-articles', isHome() && !!menu_value('menu_hideArticles'));
         document.querySelectorAll('aside').forEach(el => {
@@ -1267,6 +1358,8 @@ html[data-zb-search] [data-zb-search-card] :is(a,button,[role=button]):focus-vis
     }
 
     function leanStyles() {
+        const questionFontSize = GM_getValue('menu_widescreenDisplayQuestionFontSize');
+        const questionFontSizeRule = ['16px', '17px'].includes(questionFontSize) ? `font-size: ${questionFontSize}; ` : '';
         return `
 /* 2026 新版首页：保留左导航和发布入口，内容区域自适应。 */
 html[data-zb-home-wide] .Topstory {width: 100% !important; min-width: 0 !important;}
@@ -1338,7 +1431,7 @@ html[data-zb-question][data-zb-wide-layout] .Question-mainColumn .AnswerItem,
 html[data-zb-question][data-zb-wide-layout] [data-zb-answer-card] {width: 100% !important; min-width: 0 !important; max-width: none !important; margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box;}
 html[data-zb-question][data-zb-lean] .Question-mainColumn .Card {border-radius: 16px !important;}
 html[data-zb-question][data-zb-lean] .Question-mainColumn .AnswerItem {padding: 22px 24px; box-sizing: border-box;}
-html[data-zb-question][data-zb-lean] .Question-mainColumn .RichContent-inner {max-width: 78ch; font-size: 17px; line-height: 1.85; overflow-wrap: anywhere;}
+html[data-zb-question][data-zb-lean] .Question-mainColumn .RichContent-inner {max-width: none; ${questionFontSizeRule}line-height: 1.8; overflow-wrap: anywhere;}
 html[data-zb-question][data-zb-lean] .Question-mainColumn .RichContent-inner img {max-width: 100%; height: auto;}
 html[data-zb-question] [data-zb-answer-list] {background: transparent !important; box-shadow: none !important;}
 html[data-zb-question] [data-zb-answer-card] {margin-block: 16px !important; border: 1px solid rgba(133,144,166,.16) !important; border-radius: 16px !important; box-shadow: none !important; background: #fff !important;}
@@ -1347,7 +1440,7 @@ html[data-zb-question] [data-zb-answer-card] .AnswerItem {padding: 24px !importa
 html[data-zb-question][data-theme=dark] [data-zb-answer-card] {background: #2d333b !important; border-color: #3b444f !important;}
 html[data-zb-question] [data-zb-question-heading] {margin: 16px auto 20px; padding: 24px 28px; border-radius: 18px; border: 1px solid rgba(133,144,166,.18); box-sizing: border-box;}
 html[data-zb-question][data-theme=dark] [data-zb-question-heading] {background: #2d333b !important; border-color: #3b444f;}
-html[data-zb-question] [data-zb-question-heading] h1 {margin: 16px 0 20px !important; font-size: clamp(22px, 2vw, 28px) !important; line-height: 1.5 !important; letter-spacing: .2px; font-weight: 650;}
+html[data-zb-question] [data-zb-question-heading] h1 {margin: 16px 0 20px !important; font-size: clamp(20px, 1.6vw, 24px) !important; line-height: 1.5 !important; letter-spacing: .2px; font-weight: 650;}
 html[data-zb-question][data-theme=dark] [data-zb-question-heading] h1 {color: #dce5f0 !important;}
 html[data-zb-question] [data-zb-question-tags] {display: flex; flex-wrap: wrap; gap: 8px;}
 html[data-zb-question] [data-zb-question-heading] .Tag {margin: 0 !important; border-radius: 8px !important; padding: 2px 6px !important; height: auto !important;}
@@ -1417,8 +1510,8 @@ html[data-theme=dark] .Comments-container :is(input,textarea,[contenteditable=tr
 html[data-theme=dark] .Comments-container :is(input,textarea,[contenteditable=true]):focus {outline: 2px solid #5898ff; outline-offset: 2px;}
 html[data-theme=dark] .Comments-container button:disabled {color: #8493a8 !important; opacity: .65;}
 html[data-theme=dark] .Comments-container .CommentContent p {margin-block: 4px;}
-/* 评论采用适合连续阅读的宽度，避免大屏上一行文字过长。 */
-.Comments-container {width: 100%; max-width: 980px; margin-inline: auto !important; box-sizing: border-box;}
+/* 评论区与正文宽度对齐，铺满当前卡片。 */
+.Comments-container {width: 100%; max-width: none; margin-inline: 0 !important; box-sizing: border-box;}
 .Comments-container [data-zb-comment-row] {padding-block: 9px; gap: 12px; align-items: flex-start;}
 .Comments-container [data-zb-comment-body] {min-width: 0; flex: 1;}
 .Comments-container [data-zb-comment-author] {margin-bottom: 4px; font-size: 14px; line-height: 1.6;}
