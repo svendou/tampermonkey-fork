@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         知乎美化 · 2026 首页适配
-// @version      0.1.21
+// @version      0.1.22
 // @author       sven
 // @description  新版首页与搜索页宽屏、圆角卡片、隐藏搜索AI总结、4种暗色方案、评论配色、广告过滤、屏蔽首页文章、醒目标记盐选和付费回答、稳定的长回答预览及开关、回答列表下拉加载修复、左侧导航开关、隐藏看山狗、图片高度限制和滚动隐藏顶栏
 // @match        *://www.zhihu.com/*
@@ -42,7 +42,8 @@
         ['menu_hideArticles', '屏蔽首页文章', '屏蔽首页文章', true],
         ['menu_markPaidAnswers', '标记盐选和付费回答', '在标题或作者旁显示醒目的盐选、付费标识', true],
         ['menu_autoFoldAnswers', '列表自动折叠长回答', '问题列表使用摘要预览；单条回答页保留原生展开行为', true],
-        ['menu_hideReward', '隐藏回答底部送礼物', '隐藏回答底部的送礼物/赞赏区域', false]
+        ['menu_hideReward', '隐藏回答底部送礼物', '隐藏回答底部的送礼物/赞赏区域', false],
+        ['menu_hideSelectionToolbar', '隐藏划词浮条', '隐藏划词及金句点评浮条', false]
     ], menu_ID = [];
     for (let i=0;i<menu_ALL.length;i++){ // 如果读取到的值为 null 就写入默认值
         if (GM_getValue(menu_ALL[i][0]) == null){GM_setValue(menu_ALL[i][0], menu_ALL[i][3])};
@@ -63,62 +64,99 @@
     });
     const layoutObserver = new MutationObserver(records => {
         let answerListChanged = false;
-        const foldRoots = new Set();
-        const portalTargets = [];
+        const hideToolbar = !!menu_value('menu_hideSelectionToolbar');
+        const autoFold = document.documentElement.hasAttribute('data-zb-auto-fold');
+        const foldRoots = autoFold ? new Set() : null;
+        const portalTargets = hideToolbar ? [] : null;
         for (const record of records) {
             const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-            if (target === document.body) {
-                for (const node of record.addedNodes) {
-                    if (node.nodeType === 1 && node.tagName === 'DIV' && node.id !== 'root') portalTargets.push(node);
+            if (!target) continue;
+            const inRoot = !!target.closest('#root');
+            if (hideToolbar) {
+                if (target === document.body) {
+                    for (const node of record.addedNodes) {
+                        if (node.nodeType === 1 && node.tagName === 'DIV' && node.id !== 'root') portalTargets.push(node);
+                    }
+                } else if (!inRoot) {
+                    portalTargets.push(target);
                 }
-            } else if (target && !target.closest('#root')) {
-                portalTargets.push(target);
             }
-            if (!target || target.closest('style,script,.zb-answer-toggle,.zb-paid-badge')) continue;
-            if (target.closest('[data-zb-selection-toolbar]')) continue;
-            if (record.type === 'attributes') {
-                // 只关心正文内影响布局或键盘访问的属性，不处理全页动画和计数变化。
-                const inner = target.closest('.RichContent-inner');
-                const rich = target.matches('.RichContent') ? target : null;
-                if (!inner && !rich) continue;
-                if (record.attributeName === 'tabindex' && target.getAttribute('tabindex') === '-1') continue;
-                if (inner) invalidateAnswerFold(inner);
-                else rich.querySelectorAll('.RichContent-inner').forEach(invalidateAnswerFold);
-                foldRoots.add(target);
-                continue;
+            if (target.closest('style,script,.zb-answer-toggle,.zb-paid-badge,[data-zb-selection-toolbar]')) continue;
+            if (record.addedNodes.length || record.removedNodes.length) {
+                let onlyPaidBadge = true;
+                for (const node of record.addedNodes) {
+                    if (node.nodeType !== 1 || !node.matches('.zb-paid-badge')) { onlyPaidBadge = false; break; }
+                }
+                if (onlyPaidBadge) {
+                    for (const node of record.removedNodes) {
+                        if (node.nodeType !== 1 || !node.matches('.zb-paid-badge')) { onlyPaidBadge = false; break; }
+                    }
+                }
+                if (onlyPaidBadge) continue;
             }
-            if ((record.addedNodes.length || record.removedNodes.length) &&
-                [...record.addedNodes, ...record.removedNodes].every(node => node.nodeType === 1 && node.matches('.zb-paid-badge'))) continue;
-            if (record.addedNodes.length && !record.removedNodes.length &&
-                [...record.addedNodes].every(node => node.nodeType === 1 && node.matches('style,script,.zb-answer-toggle'))) continue;
-            if (target.closest('.QuestionAnswers-answers')) answerListChanged = true;
-            const inner = target.closest('.RichContent-inner');
+            if (record.addedNodes.length && !record.removedNodes.length) {
+                let onlyIgnored = true;
+                for (const node of record.addedNodes) {
+                    if (node.nodeType !== 1 || !node.matches('style,script,.zb-answer-toggle')) { onlyIgnored = false; break; }
+                }
+                if (onlyIgnored) continue;
+            }
+            if (inRoot && target.closest('.QuestionAnswers-answers')) answerListChanged = true;
+            const inner = autoFold ? target.closest('.RichContent-inner') : null;
             if (inner) invalidateAnswerFold(inner);
-            for (const node of record.removedNodes) releaseAnswerFolds(node);
+            if (prepareAnswerFold.observedCount) {
+                for (const node of record.removedNodes) releaseAnswerFolds(node);
+            }
             for (const node of record.addedNodes) {
                 const element = node.nodeType === 1 ? node : node.parentElement;
                 if (element && !element.matches('style,script,.zb-answer-toggle,.zb-paid-badge')) {
                     changedRoots.add(element);
                     // CSS 已限制初始高度，展开按钮在下一帧补齐，不必等待其余美化任务。
-                    if (!element.closest('.Comments-container,.CommentContent,.ContentItem-actions')) foldRoots.add(element);
+                    if (autoFold && !element.closest('.Comments-container,.CommentContent,.ContentItem-actions')) foldRoots.add(element);
                 }
             }
             // 正文替换、原生展开和评论更新也可能发生在已有卡片内部。
             if (!record.addedNodes.length && target.closest('.AnswerItem,.TopstoryItem,.Comments-container,.SearchMain')) changedRoots.add(target);
             if (inner) foldRoots.add(inner);
-            if (!target.closest('.Question-mainColumn,.Topstory-mainColumn,.SearchMain,.Comments-container')) layoutDirty = true;
+            if (inRoot && !target.closest('.Question-mainColumn,.Topstory-mainColumn,.SearchMain,.Comments-container')) layoutDirty = true;
         }
         // 仅检查 body 下非 #root 的浮条变更，避免全页子树变更触发重排。
-        if (portalTargets.length) hideSelectionToolbar(portalTargets);
-        if (foldRoots.size) forEachWithin([...foldRoots], '.Question-mainColumn .AnswerItem', queueAnswerFold);
+        if (portalTargets?.length) hideSelectionToolbar(portalTargets);
+        if (foldRoots?.size) forEachWithin([...foldRoots], '.Question-mainColumn .AnswerItem', queueAnswerFold);
         // 慢请求的加载占位移除后，也要重新启用空批次补检查。
         if (answerListChanged) scheduleAnswerLoadCheck();
         if (changedRoots.size || layoutDirty) scheduleUpdate();
     });
-    layoutObserver.observe(document.documentElement, {
-        childList: true, subtree: true, attributes: true,
-        attributeFilter: ['class', 'style', 'hidden', 'open', 'href', 'disabled', 'tabindex', 'contenteditable', 'width', 'height', 'src']
+    layoutObserver.observe(document.documentElement, {childList: true, subtree: true});
+    // 仅在问题列表开启自动折叠时监听正文属性，避免全页悬停/动画高频唤醒回调。
+    const foldAttributeObserver = new MutationObserver(records => {
+        const foldRoots = new Set();
+        for (const record of records) {
+            const target = record.target;
+            if (!target || target.nodeType !== 1 || target.closest('style,script,.zb-answer-toggle,.zb-paid-badge,[data-zb-selection-toolbar]')) continue;
+            const inner = target.closest('.RichContent-inner');
+            const rich = !inner && target.matches('.RichContent') ? target : null;
+            if (!inner && !rich) continue;
+            if (record.attributeName === 'tabindex' && target.getAttribute('tabindex') === '-1') continue;
+            if (inner) invalidateAnswerFold(inner);
+            else rich.querySelectorAll('.RichContent-inner').forEach(invalidateAnswerFold);
+            foldRoots.add(target);
+        }
+        if (foldRoots.size) forEachWithin([...foldRoots], '.Question-mainColumn .AnswerItem', queueAnswerFold);
     });
+    let foldAttrObserving = false;
+    function syncFoldAttributeObserver(enabled) {
+        if (enabled === foldAttrObserving) return;
+        foldAttrObserving = enabled;
+        if (enabled) {
+            foldAttributeObserver.observe(document.documentElement, {
+                subtree: true, attributes: true,
+                attributeFilter: ['class', 'style', 'hidden', 'open', 'href', 'disabled', 'tabindex', 'contenteditable', 'width', 'height', 'src']
+            });
+        } else {
+            foldAttributeObserver.disconnect();
+        }
+    }
     // 知乎异步挂载时可能重置主题，只同步根节点，无需重扫回答或重建样式。
     const themeObserver = new MutationObserver(() => {
         const theme = isDarkModeActive() && menu_value('menu_darkModeType') === 1 ? 'dark' : 'light';
@@ -312,6 +350,7 @@
                     ${checkboxHtml('menu_picHeight', '限制图片最大高度')}
                     ${checkboxHtml('menu_postimg', '隐藏文章开头大图')}
                     ${checkboxHtml('menu_hideReward', '隐藏回答底部送礼物')}
+                    ${checkboxHtml('menu_hideSelectionToolbar', '隐藏划词浮条')}
                 </div>
             </section>
         </div>`;
@@ -784,12 +823,32 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
 
     function preparePaidAnswerLabels(scope) {
         const enabled = !!menu_value('menu_markPaidAnswers');
+        if (!enabled && !preparePaidAnswerLabels.hadBadges) return;
+        preparePaidAnswerLabels.cache ||= new WeakMap();
         forEachWithin(scope, '.AnswerItem', answer => {
-            const type = enabled ? getPaidAnswerType(answer) : '';
+            if (!enabled) {
+                answer.querySelectorAll('.zb-paid-badge').forEach(el => {
+                    if (el.closest('.AnswerItem') === answer) el.remove();
+                });
+                preparePaidAnswerLabels.cache.delete(answer);
+                return;
+            }
+            const cached = preparePaidAnswerLabels.cache.get(answer);
+            const childCount = answer.childElementCount;
+            let type;
+            if (cached && (cached.type || cached.childCount === childCount)) {
+                type = cached.type;
+            } else {
+                type = getPaidAnswerType(answer);
+                if (type || answer.querySelector('.RichContent-inner')) {
+                    preparePaidAnswerLabels.cache.set(answer, {type, childCount});
+                }
+            }
             const badges = [...answer.querySelectorAll('.zb-paid-badge')].filter(el => el.closest('.AnswerItem') === answer);
             let badge = badges.shift();
             badges.forEach(el => el.remove());
             if (!type) { badge?.remove(); return; }
+            preparePaidAnswerLabels.hadBadges = true;
             if (!badge) {
                 badge = document.createElement('span');
                 badge.className = 'zb-paid-badge';
@@ -807,6 +866,7 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
                 if (badge.parentElement !== host) host.appendChild(badge);
             } else if (badge.parentElement !== answer) answer.prepend(badge);
         });
+        if (!enabled) preparePaidAnswerLabels.hadBadges = false;
     }
 
     function getPaidAnswerType(answer) {
@@ -836,6 +896,14 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
     // 用语义节点识别布局，不依赖每次构建都可能改变的 css-* 类名。
     function updateLeanLayout() {
         const root = document.documentElement;
+        // 先读取 header 的计算样式并缓存，避免在批量写 DOM 后触发强制同步重排。
+        const header = document.querySelector('header.LeanAppHeaderBar, header.AppHeader');
+        if (header !== updateLeanLayout.lastHeader) {
+            updateLeanLayout.lastHeader = header;
+            updateLeanLayout.headerHost = header
+                ? (header.parentElement && getComputedStyle(header.parentElement).position === 'fixed' ? header.parentElement : header)
+                : null;
+        }
         prepareSearchLayout();
         const heading = document.querySelector('.QuestionPage .QuestionHeader-content:not(.isLogin) .QuestionHeader-title') ||
             [...document.querySelectorAll('.QuestionPage .QuestionHeader-title, .QuestionPage h1')]
@@ -858,13 +926,12 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
                 }
             }
         }
-        const header = document.querySelector('header.LeanAppHeaderBar, header.AppHeader');
+        const headerHost = updateLeanLayout.headerHost;
         document.querySelectorAll('[data-zb-header-host]').forEach(el => {
-            if (el !== header && el !== header?.parentElement) el.removeAttribute('data-zb-header-host');
+            if (el !== headerHost) el.removeAttribute('data-zb-header-host');
         });
-        if (header) {
-            const host = getComputedStyle(header.parentElement).position === 'fixed' ? header.parentElement : header;
-            host.setAttribute('data-zb-header-host', '');
+        if (headerHost && !headerHost.hasAttribute('data-zb-header-host')) {
+            headerHost.setAttribute('data-zb-header-host', '');
         }
         // 首屏 DOM 尚未解析完成时，按主站路由预先启用 data-zb-lean，避免首屏先窄后宽的闪烁。
         const leanReady = !!header || (document.readyState === 'loading' && location.hostname === 'www.zhihu.com' && !location.pathname.includes('/log'));
@@ -872,15 +939,20 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
         root.toggleAttribute('data-zb-hide-left', !menu_value('menu_showLeftNav'));
         root.toggleAttribute('data-zb-hide-articles', isHome() && !!menu_value('menu_hideArticles'));
         document.querySelectorAll('aside').forEach(el => {
-            if ([...el.querySelectorAll('nav a')].some(a => new URL(a.href, location.href).pathname === '/')) el.setAttribute('data-zb-leftnav', '');
+            if (!el.hasAttribute('data-zb-leftnav') && [...el.querySelectorAll('nav a')].some(a => new URL(a.href, location.href).pathname === '/')) {
+                el.setAttribute('data-zb-leftnav', '');
+            }
         });
         root.toggleAttribute('data-zb-home-wide', isHome() && !!menu_value('menu_widescreenDisplayIndex'));
         root.toggleAttribute('data-zb-wide-layout', isWideLayout());
         root.toggleAttribute('data-zb-question', location.pathname.startsWith('/question/'));
-        root.toggleAttribute('data-zb-auto-fold', !!menu_value('menu_autoFoldAnswers') &&
-            /^\/question\/\d+(?:\/answers\/updated)?\/?$/.test(location.pathname));
+        const autoFold = !!menu_value('menu_autoFoldAnswers') &&
+            /^\/question\/\d+(?:\/answers\/updated)?\/?$/.test(location.pathname);
+        root.toggleAttribute('data-zb-auto-fold', autoFold);
+        syncFoldAttributeObserver(autoFold);
         root.toggleAttribute('data-zb-topic', location.pathname.startsWith('/topic/'));
-        root.style.setProperty('--zb-width', `${GM_getValue('menu_widescreenDisplayWidth')}px`);
+        const nextWidth = `${GM_getValue('menu_widescreenDisplayWidth')}px`;
+        if (root.style.getPropertyValue('--zb-width') !== nextWidth) root.style.setProperty('--zb-width', nextWidth);
         document.querySelectorAll('.Topstory-container').forEach(container => {
             [...container.children].forEach(el => {
                 // 新版侧栏是主列的直接兄弟，并包含明确的创作者/广告侧栏节点。
@@ -979,6 +1051,10 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
     }
 
     function hideSelectionToolbar(scope = document) {
+        if (!menu_value('menu_hideSelectionToolbar')) {
+            document.querySelectorAll('[data-zb-selection-toolbar]').forEach(el => el.removeAttribute('data-zb-selection-toolbar'));
+            return;
+        }
         const portals = new Set();
         for (const root of Array.isArray(scope) ? scope : [scope]) {
             if (root === document || root === document.body) {
@@ -1024,11 +1100,16 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
 
     function prepareComments(scope) {
         prepareComments.lists ||= new WeakSet();
+        prepareComments.seen ||= new WeakSet();
         const checkedLists = new Map();
         const groupsByList = new Map();
         forEachWithin(scope, '.Comments-container .CommentContent', content => {
             const body = content.parentElement;
+            if (!body) return;
+            if (prepareComments.seen.has(content) && body.hasAttribute('data-zb-comment-body')) return;
             const row = body.parentElement;
+            if (!row) return;
+            prepareComments.seen.add(content);
             body.setAttribute('data-zb-comment-body', '');
             row.setAttribute('data-zb-comment-row', '');
             if (body.firstElementChild !== content) body.firstElementChild.setAttribute('data-zb-comment-author', '');
@@ -1075,50 +1156,79 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
         queueAnswerFold.frame = 0;
         const pending = queueAnswerFold.pending;
         const started = performance.now();
-        let processed = 0;
+        const batch = [];
         for (const answer of pending) {
             pending.delete(answer);
             if (!answer.isConnected || !answer.closest('.Question-mainColumn')) continue;
-            prepareAnswerFold(answer);
+            batch.push(answer);
             // 回答很多时分帧处理，给滚动和知乎自身的渲染留出时间。
-            if (++processed >= 4 || performance.now() - started >= 6) break;
+            if (batch.length >= 4) break;
+        }
+        if (batch.length) {
+            // 批量读阶段：单次读取根元素的预览高度及每条回答的 scrollHeight，避免读写交替引发重排。
+            const autoFold = document.documentElement.hasAttribute('data-zb-auto-fold');
+            const previewHeight = autoFold
+                ? (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--zb-preview-height')) || 560)
+                : 560;
+            const items = batch.map(answer => {
+                const inner = answer.querySelector('.RichContent-inner');
+                const rich = inner?.closest('.RichContent');
+                const scrollHeight = inner && autoFold && !inner.isContentEditable && !rich?.classList.contains('is-collapsed')
+                    ? inner.scrollHeight : 0;
+                return {answer, inner, rich, scrollHeight};
+            });
+            // 批量写阶段：统一更新折叠属性与按钮。
+            const accessQueue = [];
+            for (const item of items) {
+                if (prepareAnswerFold(item.answer, item.inner, item.rich, autoFold, previewHeight, item.scrollHeight)) {
+                    accessQueue.push(item);
+                }
+            }
+            for (let i = 0; i < accessQueue.length; i++) {
+                syncAnswerFoldAccess(accessQueue[i].inner);
+                if (i + 1 < accessQueue.length && performance.now() - started >= 8) {
+                    for (let j = i + 1; j < accessQueue.length; j++) pending.add(accessQueue[j].answer);
+                    break;
+                }
+            }
         }
         if (pending.size) queueAnswerFold.frame = requestAnimationFrame(flushAnswerFolds);
     }
 
     function releaseAnswerFolds(node) {
-        if (node.nodeType !== 1 || node.isConnected || !prepareAnswerFold.observed) return;
+        if (node.nodeType !== 1 || node.isConnected || !prepareAnswerFold.observedCount) return;
         const inners = [...node.querySelectorAll('.RichContent-inner')];
         if (node.matches('.RichContent-inner')) inners.push(node);
         for (const inner of inners) {
+            if (!prepareAnswerFold.observed.has(inner)) continue;
             inner.removeAttribute('data-zb-folded');
             syncAnswerFoldAccess(inner);
             invalidateAnswerFold(inner);
             prepareAnswerFold.observer.unobserve(inner);
             prepareAnswerFold.observed.delete(inner);
+            prepareAnswerFold.observedCount--;
             prepareAnswerFold.sizes?.delete(inner);
         }
     }
 
-    function prepareAnswerFold(answer) {
-        const inner = answer.querySelector('.RichContent-inner');
-        const rich = inner?.closest('.RichContent');
-        if (!inner || !rich) return;
+    function prepareAnswerFold(answer, inner, rich, autoFold, previewHeight, scrollHeight) {
+        if (!inner || !rich) return false;
         prepareAnswerFold.buttons ||= new WeakMap();
         let button = rich.querySelector(':scope > .zb-answer-toggle');
-        if (!document.documentElement.hasAttribute('data-zb-auto-fold') || inner.isContentEditable) {
+        if (!autoFold || inner.isContentEditable) {
             button?.remove();
             inner.removeAttribute('data-zb-folded');
-            syncAnswerFoldAccess(inner);
-            prepareAnswerFold.observer?.unobserve(inner);
-            prepareAnswerFold.observed?.delete(inner);
+            if (prepareAnswerFold.observed?.has(inner)) {
+                prepareAnswerFold.observer?.unobserve(inner);
+                prepareAnswerFold.observed.delete(inner);
+                prepareAnswerFold.observedCount = Math.max(0, (prepareAnswerFold.observedCount || 0) - 1);
+            }
             prepareAnswerFold.sizes?.delete(inner);
-            return;
+            return true;
         }
         if (rich.classList.contains('is-collapsed')) {
             inner.removeAttribute('data-zb-folded');
-            syncAnswerFoldAccess(inner);
-            return;
+            return true;
         }
         // React 替换正文后同步替换按钮，避免闭包仍操作已经移除的旧正文。
         if (button && prepareAnswerFold.buttons.get(button) !== inner) {
@@ -1126,14 +1236,14 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
             button = null;
         }
         // CSS 在首帧就限制预览高度；JS 只判断溢出并补充控制按钮，不再先铺全文再裁短。
-        const previewHeight = parseFloat(getComputedStyle(inner).getPropertyValue('--zb-preview-height')) || 560;
-        if (button && inner.scrollHeight <= previewHeight + 1) {
+        let needAccessSync = false;
+        if (button && scrollHeight <= previewHeight + 1) {
             button.remove();
             button = null;
             inner.removeAttribute('data-zb-folded');
-            syncAnswerFoldAccess(inner);
+            needAccessSync = true;
         }
-        if (!button && inner.scrollHeight > previewHeight + 1) {
+        if (!button && scrollHeight > previewHeight + 1) {
             if (!inner.id) {
                 prepareAnswerFold.nextId = (prepareAnswerFold.nextId || 0) + 1;
                 inner.id = `zb-answer-body-${prepareAnswerFold.nextId}`;
@@ -1177,6 +1287,7 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
             });
             prepareAnswerFold.observer.observe(inner);
             prepareAnswerFold.observed.add(inner);
+            prepareAnswerFold.observedCount = (prepareAnswerFold.observedCount || 0) + 1;
         }
         if (button) {
             const expanded = inner.hasAttribute('data-zb-expanded');
@@ -1184,8 +1295,9 @@ html {filter: brightness(65%) sepia(30%) !important; background-image: url();}
             if (button.getAttribute('aria-expanded') !== String(expanded)) button.setAttribute('aria-expanded', String(expanded));
             const text = expanded ? '收起回答' : '展开完整回答';
             if (button.textContent !== text) button.textContent = text;
-            syncAnswerFoldAccess(inner);
+            needAccessSync = true;
         }
+        return needAccessSync;
     }
 
     // 仅让裁切线下的节点退出辅助阅读和 Tab 顺序，保留可见摘要中的链接。
@@ -1504,8 +1616,8 @@ html[data-theme=dark] .Question-mainColumn .RichContent-inner .RichText {color: 
 html[data-theme=dark] .Comments-container .CommentContent a,
 html[data-theme=dark] .RichContent .RichText a {color: #79b8ff !important;}
 html[data-theme=dark] .Comments-container :is(time,small),
-html[data-theme=dark] .Comments-container div:has(> .CommentContent) > div:last-child,
-html[data-theme=dark] .Comments-container div:has(> .CommentContent) > div:last-child :is(span,button) {color: #9baabd !important;}
+html[data-theme=dark] .Comments-container [data-zb-comment-meta],
+html[data-theme=dark] .Comments-container [data-zb-comment-meta] :is(span,button) {color: #9baabd !important;}
 html[data-theme=dark] .Comments-container :is(input,textarea,[contenteditable=true]) {background: #293039 !important; color: #c6d0dc !important; caret-color: #c6d0dc; border: 1px solid #46515f !important; border-radius: 10px; padding: 10px 12px; box-shadow: none !important;}
 html[data-theme=dark] .Comments-container :is(input,textarea,[contenteditable=true]):focus {outline: 2px solid #5898ff; outline-offset: 2px;}
 html[data-theme=dark] .Comments-container button:disabled {color: #8493a8 !important; opacity: .65;}
